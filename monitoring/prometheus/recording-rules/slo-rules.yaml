@@ -1,0 +1,99 @@
+##############################################################################
+# Prometheus Recording Rules for SLO computations
+# Pre-compute expensive queries for SLO dashboards and multi-burn-rate alerts
+##############################################################################
+groups:
+  - name: slo.recording.rules
+    interval: 30s
+    rules:
+      # ── Request rate windows ─────────────────────────────────────────────────
+      - record: job:http_requests_total:rate5m
+        expr: sum(rate(http_requests_total[5m])) by (job, service)
+
+      - record: job:http_requests_total:rate30m
+        expr: sum(rate(http_requests_total[30m])) by (job, service)
+
+      - record: job:http_requests_total:rate1h
+        expr: sum(rate(http_requests_total[1h])) by (job, service)
+
+      - record: job:http_requests_total:rate6h
+        expr: sum(rate(http_requests_total[6h])) by (job, service)
+
+      - record: job:http_requests_total:rate3d
+        expr: sum(rate(http_requests_total[3d])) by (job, service)
+
+      # ── Error rate windows ───────────────────────────────────────────────────
+      - record: job:http_request_errors_total:rate5m
+        expr: sum(rate(http_requests_total{status=~"5.."}[5m])) by (job, service)
+
+      - record: job:http_request_errors_total:rate30m
+        expr: sum(rate(http_requests_total{status=~"5.."}[30m])) by (job, service)
+
+      - record: job:http_request_errors_total:rate1h
+        expr: sum(rate(http_requests_total{status=~"5.."}[1h])) by (job, service)
+
+      - record: job:http_request_errors_total:rate6h
+        expr: sum(rate(http_requests_total{status=~"5.."}[6h])) by (job, service)
+
+      - record: job:http_request_errors_total:rate3d
+        expr: sum(rate(http_requests_total{status=~"5.."}[3d])) by (job, service)
+
+      # ── Error ratio windows (for burn rate calculations) ─────────────────────
+      - record: availability:error_rate:ratio_rate5m
+        expr: |
+          job:http_request_errors_total:rate5m
+          / job:http_requests_total:rate5m
+
+      - record: availability:error_rate:ratio_rate30m
+        expr: |
+          job:http_request_errors_total:rate30m
+          / job:http_requests_total:rate30m
+
+      - record: availability:error_rate:ratio_rate1h
+        expr: |
+          job:http_request_errors_total:rate1h
+          / job:http_requests_total:rate1h
+
+      - record: availability:error_rate:ratio_rate6h
+        expr: |
+          job:http_request_errors_total:rate6h
+          / job:http_requests_total:rate6h
+
+      - record: availability:error_rate:ratio_rate3d
+        expr: |
+          job:http_request_errors_total:rate3d
+          / job:http_requests_total:rate3d
+
+      # ── Latency percentile windows ───────────────────────────────────────────
+      - record: latency:p50:rate5m
+        expr: |
+          histogram_quantile(0.50,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service)
+          )
+
+      - record: latency:p95:rate5m
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service)
+          )
+
+      - record: latency:p99:rate5m
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service)
+          )
+
+      - record: latency:p99:rate1h
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[1h])) by (le, service)
+          )
+
+      # ── Error budget remaining (for order-service, SLO = 99.9%) ─────────────
+      - record: slo:error_budget_remaining:order_service
+        expr: |
+          1 - (
+            sum(increase(http_requests_total{service="order-service", status=~"5.."}[30d]))
+            /
+            (sum(increase(http_requests_total{service="order-service"}[30d])) * 0.001)
+          )

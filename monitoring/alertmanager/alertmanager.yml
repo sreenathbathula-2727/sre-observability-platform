@@ -1,0 +1,131 @@
+global:
+  smtp_smarthost: "smtp.gmail.com:587"
+  smtp_from: "alerts@company.com"
+  smtp_auth_username: "alerts@company.com"
+  smtp_auth_password: "${SMTP_PASSWORD}"
+  slack_api_url: "${SLACK_WEBHOOK_URL}"
+  resolve_timeout: 5m
+
+templates:
+  - "/etc/alertmanager/templates/*.tmpl"
+
+route:
+  group_by: ["alertname", "cluster", "service", "namespace"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: default-receiver
+
+  routes:
+    # ── Critical alerts → PagerDuty + Slack critical ──────────────────────────
+    - matchers:
+        - severity = critical
+      receiver: pagerduty-critical
+      group_wait: 0s
+      repeat_interval: 1h
+      continue: true
+
+    - matchers:
+        - severity = critical
+      receiver: slack-critical
+      continue: false
+
+    # ── Warning alerts → Slack warning channel ────────────────────────────────
+    - matchers:
+        - severity = warning
+      receiver: slack-warning
+      repeat_interval: 6h
+
+    # ── Info/ticket alerts → Email ────────────────────────────────────────────
+    - matchers:
+        - severity = info
+      receiver: email-oncall
+      repeat_interval: 24h
+
+    # ── SLO alerts — extra routing ────────────────────────────────────────────
+    - matchers:
+        - slo = availability
+        - severity = critical
+      receiver: pagerduty-critical
+      group_wait: 0s
+      repeat_interval: 30m
+
+receivers:
+  - name: default-receiver
+    slack_configs:
+      - channel: "#devops-alerts"
+        title: "{{ .GroupLabels.alertname }}"
+        text: "{{ range .Alerts }}{{ .Annotations.description }}{{ end }}"
+        send_resolved: true
+
+  - name: pagerduty-critical
+    pagerduty_configs:
+      - routing_key: "${PAGERDUTY_ROUTING_KEY}"
+        description: "{{ .GroupLabels.alertname }}: {{ .CommonAnnotations.summary }}"
+        severity: critical
+        client: "SRE Observability Platform"
+        client_url: "http://grafana:3000"
+        details:
+          firing: "{{ .Alerts.Firing | len }}"
+          service: "{{ .GroupLabels.service }}"
+          cluster: "{{ .CommonLabels.cluster }}"
+
+  - name: slack-critical
+    slack_configs:
+      - channel: "#devops-critical"
+        send_resolved: true
+        color: "{{ if eq .Status \"firing\" }}danger{{ else }}good{{ end }}"
+        title: "{{ if eq .Status \"firing\" }}🔥 FIRING{{ else }}✅ RESOLVED{{ end }}: {{ .GroupLabels.alertname }}"
+        text: |
+          *Service:* {{ .GroupLabels.service }}
+          *Summary:* {{ .CommonAnnotations.summary }}
+          {{ range .Alerts }}
+          *Description:* {{ .Annotations.description }}
+          *Runbook:* {{ .Annotations.runbook_url }}
+          {{ end }}
+        actions:
+          - type: button
+            text: "View Dashboard"
+            url: "http://grafana:3000"
+          - type: button
+            text: "View Alerts"
+            url: "http://alertmanager:9093"
+
+  - name: slack-warning
+    slack_configs:
+      - channel: "#devops-warnings"
+        send_resolved: true
+        color: "{{ if eq .Status \"firing\" }}warning{{ else }}good{{ end }}"
+        title: "⚠️ {{ .GroupLabels.alertname }}"
+        text: |
+          *Service:* {{ .GroupLabels.service }}
+          {{ range .Alerts }}{{ .Annotations.description }}{{ end }}
+
+  - name: email-oncall
+    email_configs:
+      - to: "sreenathbathula7@gmail.com"
+        subject: "📋 [Ticket Required] {{ .GroupLabels.alertname }}"
+        body: |
+          Alert: {{ .GroupLabels.alertname }}
+          Severity: {{ .GroupLabels.severity }}
+          Service: {{ .GroupLabels.service }}
+
+          {{ range .Alerts }}
+          Summary: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Started: {{ .StartsAt }}
+          {{ end }}
+
+inhibit_rules:
+  # Suppress warning alerts when critical is already firing for the same service
+  - source_matchers:
+      - severity = critical
+    target_matchers:
+      - severity = warning
+    equal: [service, alertname]
+
+  # Suppress all alerts when cluster is down
+  - source_matchers:
+      - alertname = ClusterDown
+    target_matchers:
+      - severity =~ "warning|info"

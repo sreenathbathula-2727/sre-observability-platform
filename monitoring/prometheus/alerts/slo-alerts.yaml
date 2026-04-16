@@ -1,0 +1,136 @@
+##############################################################################
+# SLO Multi-Burn-Rate Alerts — Google SRE Book Chapter 5
+# SLO: 99.9% availability for order-service (error budget: 43.8 min/month)
+##############################################################################
+groups:
+  - name: slo.order-service.availability
+    rules:
+      ##########################################################################
+      # Fast burn: Consuming 2% of monthly error budget in 1 hour
+      # Burn rate: 14.4x (1 - 0.001) * 14.4 = 1.4% per hour → page immediately
+      ##########################################################################
+      - alert: OrderServiceSLOBurnRateCritical
+        expr: |
+          (
+            job:http_request_errors_total:rate1h{service="order-service"}
+            / job:http_requests_total:rate1h{service="order-service"}
+          ) > (14.4 * 0.001)
+          and
+          (
+            job:http_request_errors_total:rate5m{service="order-service"}
+            / job:http_requests_total:rate5m{service="order-service"}
+          ) > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: critical
+          service: order-service
+          slo: availability
+          team: platform
+        annotations:
+          summary: "🔥 order-service SLO burning critically fast"
+          description: |
+            order-service is burning error budget at 14.4x (critical rate).
+            Consuming 2% of monthly budget in 1 hour.
+            Current error rate: {{ $value | printf "%.4f" }}
+            Error budget remaining: see SLO dashboard
+          runbook_url: "https://github.com/SreenathBathula/sre-observability-platform/docs/TROUBLESHOOTING.md#slo-burn"
+          dashboard_url: "http://grafana:3000/d/slo-dashboard"
+
+      ##########################################################################
+      # Slow burn: Consuming 5% of monthly error budget in 6 hours
+      # Burn rate: 6x — still requires paging but less urgent
+      ##########################################################################
+      - alert: OrderServiceSLOBurnRateHigh
+        expr: |
+          (
+            job:http_request_errors_total:rate6h{service="order-service"}
+            / job:http_requests_total:rate6h{service="order-service"}
+          ) > (6 * 0.001)
+          and
+          (
+            job:http_request_errors_total:rate30m{service="order-service"}
+            / job:http_requests_total:rate30m{service="order-service"}
+          ) > (6 * 0.001)
+        for: 15m
+        labels:
+          severity: warning
+          service: order-service
+          slo: availability
+          team: platform
+        annotations:
+          summary: "⚠️ order-service SLO burn rate elevated"
+          description: |
+            order-service is burning error budget at 6x over 6h window.
+            Consuming 5% of monthly budget.
+            Current error rate: {{ $value | printf "%.4f" }}
+
+      ##########################################################################
+      # Very slow burn: Consuming 10% of monthly budget over 3 days
+      # Burn rate: 3x — create ticket, not page
+      ##########################################################################
+      - alert: OrderServiceSLOBurnRateLow
+        expr: |
+          (
+            job:http_request_errors_total:rate3d{service="order-service"}
+            / job:http_requests_total:rate3d{service="order-service"}
+          ) > (3 * 0.001)
+          and
+          (
+            job:http_request_errors_total:rate6h{service="order-service"}
+            / job:http_requests_total:rate6h{service="order-service"}
+          ) > (3 * 0.001)
+        for: 1h
+        labels:
+          severity: info
+          service: order-service
+          slo: availability
+          team: platform
+        annotations:
+          summary: "📋 order-service SLO slowly degrading (ticket)"
+          description: |
+            order-service is burning error budget at 3x over 3-day window.
+            Consider creating a ticket for investigation.
+
+      ##########################################################################
+      # Error Budget Exhaustion Warning
+      ##########################################################################
+      - alert: OrderServiceErrorBudgetExhausted
+        expr: |
+          slo:error_budget_remaining:order_service < 0.10
+        for: 5m
+        labels:
+          severity: critical
+          service: order-service
+          slo: availability
+        annotations:
+          summary: "🚨 order-service error budget nearly exhausted (<10% remaining)"
+          description: |
+            Only {{ $value | printf "%.1f" }}% of error budget remains for this month.
+            All non-critical changes should be halted.
+
+  ##############################################################################
+  # SLO: Payment Service Latency — p99 < 500ms at 99.5% of requests
+  ##############################################################################
+  - name: slo.payment-service.latency
+    rules:
+      - alert: PaymentServiceLatencySLOBreach
+        expr: |
+          (
+            sum(rate(http_request_duration_seconds_bucket{
+              service="payment-service",
+              le="0.5"
+            }[1h]))
+            /
+            sum(rate(http_request_duration_seconds_count{service="payment-service"}[1h]))
+          ) < 0.995
+        for: 5m
+        labels:
+          severity: critical
+          service: payment-service
+          slo: latency
+          team: payments
+        annotations:
+          summary: "🔥 payment-service latency SLO breached"
+          description: |
+            Only {{ $value | printf "%.3f" }} of requests meet the 500ms latency SLO (target: 99.5%).
+            P99 latency breach for payment-service.

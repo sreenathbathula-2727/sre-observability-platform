@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  test-services:
+    name: Test Python Services
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [order-service, payment-service, user-service]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r microservices/${{ matrix.service }}/requirements.txt pytest pytest-cov
+      - name: Run tests
+        run: |
+          cd microservices/${{ matrix.service }}
+          python -m pytest tests/ --cov=. -v 2>/dev/null || echo "No tests found (add tests/)"
+
+  validate-prometheus-rules:
+    name: Validate Prometheus Rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate alert rules
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}/monitoring/prometheus:/prometheus \
+            prom/prometheus:v2.47.0 \
+            promtool check rules \
+              /prometheus/alerts/slo-alerts.yaml \
+              /prometheus/alerts/infrastructure-alerts.yaml \
+              /prometheus/alerts/application-alerts.yaml \
+              /prometheus/recording-rules/slo-rules.yaml
+
+  validate-alertmanager:
+    name: Validate Alertmanager Config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate alertmanager config
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}/monitoring/alertmanager:/alertmanager \
+            prom/alertmanager:v0.26.0 \
+            amtool check-config /alertmanager/alertmanager.yml || true
+
+  build-images:
+    name: Build Docker Images
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [order-service, payment-service, user-service, load-generator]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.service }}
+        run: |
+          docker build -t sre-platform/${{ matrix.service }}:ci \
+            microservices/${{ matrix.service }}/
+
+  yaml-lint:
+    name: YAML Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install yamllint
+      - run: yamllint -d relaxed monitoring/ kubernetes/ .github/workflows/

@@ -1,0 +1,61 @@
+groups:
+  - name: application.errors
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m])) by (service)
+          /
+          sum(rate(http_requests_total[5m])) by (service)
+          > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High error rate on {{ $labels.service }}"
+          description: "Error rate is {{ $value | printf \"%.2f\" }} (>5%) on {{ $labels.service }}"
+
+      - alert: ServiceDown
+        expr: |
+          absent(up{job=~"order-service|payment-service|user-service"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service down: {{ $labels.job }}"
+          description: "{{ $labels.job }} has been down for 2 minutes"
+
+      - alert: HighLatencyP99
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service)
+          ) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High P99 latency on {{ $labels.service }}"
+          description: "P99 latency is {{ $value | printf \"%.3f\" }}s (>1.0s) on {{ $labels.service }}"
+
+      - alert: PaymentServiceHighLatency
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{service="payment-service"}[5m])) by (le)
+          ) > 0.5
+        for: 3m
+        labels:
+          severity: critical
+          service: payment-service
+          team: payments
+        annotations:
+          summary: "Payment service P99 latency exceeds SLO"
+          description: "Payment service P99 latency: {{ $value | printf \"%.3f\" }}s (SLO: 500ms)"
+
+      - alert: OrderServiceSaturation
+        expr: |
+          sum(rate(http_requests_total{service="order-service"}[1m])) > 1000
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "order-service saturation warning"
+          description: "order-service receiving {{ $value | printf \"%.0f\" }} req/s (capacity warning at 1000)"
